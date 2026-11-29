@@ -9,21 +9,23 @@ Real HTTP header fingerprinting (httpx-based) is planned for Phase 3.
 """
 
 import logging
+from typing import List, Optional
 
 try:
     import httpx
 except ImportError:
     httpx = None  # type: ignore[assignment]
 
-from core.base import BaseScanner
+from core.models import Finding
+from core.module_base import ModuleMetadata, ScanModule
 
 
-class Fingerprinter(BaseScanner):
+class Fingerprinter(ScanModule):
     """
     Technology fingerprinter.
 
-    Current state (Phase 0 / stub)
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    Current state (Phase 0/1 / stub)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     * Does not make real HTTP requests.
     * Returns None for all fingerprint values unless the target string
       itself encodes a known technology name.
@@ -33,9 +35,24 @@ class Fingerprinter(BaseScanner):
     fingerprinting.
     """
 
+    metadata = ModuleMetadata(
+        name="fingerprinter",
+        version="4.0.0",
+        category="recon",
+        description="HTTP technology stack and WAF fingerprinter.",
+        requires_tools=[],
+        timeout_seconds=30,
+    )
+
     def __init__(self, target: str) -> None:
         super().__init__(target)
         self.logger = logging.getLogger("AegisScan.Fingerprinter")
+
+    def run(self, target: Optional[str] = None) -> List[Finding]:
+        if target:
+            self.target = target
+        self.analyze({})
+        return []
 
     def analyze(self, cdn_info: dict) -> dict:
         """

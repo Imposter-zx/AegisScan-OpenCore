@@ -1,14 +1,18 @@
 import logging
-import subprocess
+import os
 import re
 import shlex
 import shutil
-import os
+import subprocess
+from typing import Optional
+
 from core.config import Config
 
 
 class BaseScanner:
-    def __init__(self, target):
+    """Base class providing input sanitization and hardened subprocess execution."""
+
+    def __init__(self, target: str) -> None:
         self.target = target
         self.logger = logging.getLogger(f"AegisScan.{self.__class__.__name__}")
 
@@ -40,49 +44,63 @@ class BaseScanner:
             )
         return available
 
-    def sanitize_input(self, input_str):
-        """Elite white-listing. Only allows minimal safe character set."""
+    def sanitize_input(self, input_str: str) -> str:
+        """Allowlist-based sanitization. Only allows hostname/IP characters."""
         if not input_str:
             return ""
-        # Stricter: Allow only valid hostname/IP characters
         return re.sub(r"[^a-zA-Z0-9\.\-]", "", input_str)
 
-    def execute_hardened(self, cmd, tool_name=None):
+    def execute_hardened(
+        self,
+        cmd,
+        tool_name: Optional[str] = None,
+        timeout: Optional[int] = None,
+    ) -> str:
         """
-        Elite execution layer.
-        1. Verifies tool integrity.
+        Hardened subprocess execution layer.
+        1. Verifies tool integrity when configured.
         2. Prevents shell=True.
-        3. Sanitizes all inputs.
+        3. Blocks shell metacharacters in arguments.
+        4. Enforces an execution timeout.
         """
         if tool_name and tool_name in Config.TOOL_INTEGRITY:
-            # Note: actual path resolution would happen here
+            resolved_path = shutil.which(tool_name) or tool_name
             if not Config.verify_tool_integrity(
-                tool_name, Config.TOOL_INTEGRITY[tool_name]
+                resolved_path, Config.TOOL_INTEGRITY[tool_name]
             ):
                 self.logger.critical(
-                    f"[INTEGRITY FAILURE] Tool {tool_name} appears tampered!"
+                    "[INTEGRITY FAILURE] Tool %s failed integrity check.", tool_name
                 )
                 return "INTEGRITY_FAIL"
+
+        effective_timeout = timeout if timeout is not None else Config.get_default_timeout()
 
         try:
             if isinstance(cmd, str):
                 cmd = shlex.split(cmd)
 
-            # Additional validation: No pipes or redirects in the list
             for part in cmd:
                 if any(c in part for c in [";", "&", "|", ">", "<", "$"]):
-                    self.logger.error(f"[BLOCKED] Illegal character in command: {part}")
+                    self.logger.error("[BLOCKED] Illegal character in command: %s", part)
                     return "SECURITY_BLOCK"
 
-            self.logger.debug(f"Elite execution call: {' '.join(cmd)}")
+            self.logger.debug("Hardened execution call: %s", " ".join(cmd))
             result = subprocess.run(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 universal_newlines=True,
+                timeout=effective_timeout,
                 check=False,
             )
             return result.stdout if result.stdout else result.stderr
-        except Exception as e:
-            self.logger.error(f"Elite Execution Error: {str(e)}")
+        except subprocess.TimeoutExpired:
+            self.logger.error(
+                "[TIMEOUT] Command '%s' exceeded %ss timeout.",
+                tool_name or cmd[0],
+                effective_timeout,
+            )
+            return "TIMEOUT"
+        except Exception as exc:
+            self.logger.error("Execution Error: %s", exc)
             return ""

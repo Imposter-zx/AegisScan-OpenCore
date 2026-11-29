@@ -5,11 +5,11 @@ import xml.etree.ElementTree as ET
 
 
 class Reporter:
-    def __init__(self, output_format):
+    def __init__(self, output_format, report_dir="reports"):
         self.output_format = output_format
-        self.report_dir = "reports"
+        self.report_dir = report_dir or "reports"
         if not os.path.exists(self.report_dir):
-            os.makedirs(self.report_dir)
+            os.makedirs(self.report_dir, exist_ok=True)
 
     def generate(self, target, findings, stack=None):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")

@@ -43,21 +43,106 @@ class Config:
         cls._env_loaded = True
 
     @classmethod
-    def load_yaml(cls, yaml_path: Optional[str] = None) -> Dict[str, Any]:
-        """Load configuration from YAML file."""
+    def load_yaml(
+        cls, yaml_path: Optional[str] = None, validate: bool = True
+    ) -> Dict[str, Any]:
+        """Load and optionally validate configuration from YAML file."""
         try:
             import yaml
 
             path = yaml_path or os.path.join(os.getcwd(), "config.yaml")
             if os.path.exists(path):
-                with open(path, "r") as f:
-                    cls._yaml_config = yaml.safe_load(f) or {}
+                with open(path, "r", encoding="utf-8") as f:
+                    loaded = yaml.safe_load(f) or {}
+                if not isinstance(loaded, dict):
+                    raise ValueError(
+                        f"Configuration in {path} must be a YAML mapping/dictionary."
+                    )
+                if validate:
+                    cls.validate_yaml_config(loaded)
+                cls._yaml_config = loaded
                 logging.getLogger("AegisScan.Config").info(f"Loaded config from {path}")
         except ImportError:
             logging.getLogger("AegisScan.Config").warning(
                 "PyYAML not installed, skipping YAML config"
             )
         return cls._yaml_config
+
+    @classmethod
+    def validate_yaml_config(cls, cfg: Dict[str, Any]) -> None:
+        """
+        Validate YAML configuration structure and numeric bounds.
+        Raises ValueError on invalid types or out-of-range values.
+        """
+        if not isinstance(cfg, dict):
+            raise ValueError("Configuration root must be a dictionary.")
+
+        general = cfg.get("general", {})
+        if not isinstance(general, dict):
+            raise ValueError("'general' configuration must be a dictionary.")
+        if "default_timeout" in general:
+            timeout = general["default_timeout"]
+            if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
+                raise ValueError("'general.default_timeout' must be a positive number.")
+        if "max_concurrent_scans" in general:
+            conc = general["max_concurrent_scans"]
+            if not isinstance(conc, int) or isinstance(conc, bool) or conc < 1:
+                raise ValueError("'general.max_concurrent_scans' must be an integer >= 1.")
+
+        stealth = cfg.get("stealth", {})
+        if not isinstance(stealth, dict):
+            raise ValueError("'stealth' configuration must be a dictionary.")
+        j_min = stealth.get("jitter_min", 1.0)
+        j_max = stealth.get("jitter_max", 3.0)
+        if not isinstance(j_min, (int, float)) or isinstance(j_min, bool) or j_min < 0:
+            raise ValueError("'stealth.jitter_min' must be a non-negative number.")
+        if not isinstance(j_max, (int, float)) or isinstance(j_max, bool) or j_max < j_min:
+            raise ValueError("'stealth.jitter_max' must be >= 'stealth.jitter_min'.")
+
+        missions = cfg.get("missions", {})
+        if not isinstance(missions, dict):
+            raise ValueError("'missions' configuration must be a dictionary.")
+        for m_name, m_cfg in missions.items():
+            if not isinstance(m_cfg, dict):
+                raise ValueError(f"'missions.{m_name}' must be a dictionary.")
+            if "noise_threshold" in m_cfg:
+                nt = m_cfg["noise_threshold"]
+                if not isinstance(nt, int) or isinstance(nt, bool) or nt <= 0:
+                    raise ValueError(
+                        f"'missions.{m_name}.noise_threshold' must be a positive integer."
+                    )
+            if "intel_goal" in m_cfg:
+                ig = m_cfg["intel_goal"]
+                if not isinstance(ig, int) or isinstance(ig, bool) or ig <= 0:
+                    raise ValueError(
+                        f"'missions.{m_name}.intel_goal' must be a positive integer."
+                    )
+            if "depth_limit" in m_cfg:
+                dl = m_cfg["depth_limit"]
+                if not isinstance(dl, int) or isinstance(dl, bool) or not (1 <= dl <= 3):
+                    raise ValueError(
+                        f"'missions.{m_name}.depth_limit' must be an integer between 1 and 3."
+                    )
+
+        scope = cfg.get("scope", {})
+        if not isinstance(scope, dict):
+            raise ValueError("'scope' configuration must be a dictionary.")
+        if "allowed_cidrs" in scope:
+            cidrs = scope["allowed_cidrs"]
+            if not isinstance(cidrs, list) or not all(isinstance(c, str) for c in cidrs):
+                raise ValueError("'scope.allowed_cidrs' must be a list of CIDR strings.")
+
+    @classmethod
+    def get_stealth_jitter(cls) -> tuple:
+        """Return configured (jitter_min, jitter_max) with safe defaults (1.0, 3.0)."""
+        j_min = cls.get("stealth", "jitter_min", default=1.0)
+        j_max = cls.get("stealth", "jitter_max", default=3.0)
+        return float(j_min), float(j_max)
+
+    @classmethod
+    def get_default_timeout(cls) -> int:
+        """Return configured default timeout in seconds (default: 30)."""
+        return int(cls.get("general", "default_timeout", default=30))
 
     @classmethod
     def get(cls, *keys: str, default: Any = None) -> Any:

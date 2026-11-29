@@ -14,24 +14,40 @@ This is replaced with an honest implementation that:
 """
 
 import logging
+from typing import List, Optional
 
-from core.base import BaseScanner
+from core.models import Finding
+from core.module_base import ModuleMetadata, ScanModule
 
 
-class SafeValidator(BaseScanner):
+class SafeValidator(ScanModule):
     """
     Heuristic-based finding validator.
 
-    Current state (Phase 0 / stub)
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    Current state (Phase 0/1 / stub)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     Real HTTP probe logic (safe, non-destructive confirmation of findings)
     is planned for Phase 3.  Until then this method marks findings as
     unverified so downstream reports accurately reflect confidence levels.
     """
 
+    metadata = ModuleMetadata(
+        name="validator",
+        version="4.0.0",
+        category="validation",
+        description="Non-destructive finding validator.",
+        requires_tools=[],
+        timeout_seconds=30,
+    )
+
     def __init__(self, target: str) -> None:
         super().__init__(target)
         self.logger = logging.getLogger("AegisScan.Validator")
+
+    def run(self, target: Optional[str] = None) -> List[Finding]:
+        if target:
+            self.target = target
+        return []
 
     def confirm(self, findings: list) -> list:
         """

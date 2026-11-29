@@ -139,6 +139,8 @@ def main() -> None:
         mode=args.mode,
         mission_type=args.mission,
         stealth=args.stealth,
+        scope_guard=scope_guard,
+        operator_consented=args.i_have_authorization,
     )
 
     try:

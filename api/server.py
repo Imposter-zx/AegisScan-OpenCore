@@ -68,6 +68,7 @@ limiter = Limiter(
 
 # Keyed by scan_id (secrets.token_hex(8)).
 active_scans: Dict[str, Any] = {}
+_active_engines: Dict[str, Any] = {}
 
 # ScopeGuard singleton — initialised lazily on first scan request.
 _scope_guard: ScopeGuard = None  # type: ignore[assignment]
@@ -96,6 +97,7 @@ def _run_scan_async(
     interval: int,
     output_format: str,
     stealth: bool,
+    operator_consented: bool = False,
 ) -> None:
     """Execute a scan in a background thread."""
     # Import here to avoid circular imports at module load time.
@@ -109,24 +111,34 @@ def _run_scan_async(
             mode=mode,
             mission_type=getattr(MissionTypes, mission.upper(), MissionTypes.RECON),
             stealth=stealth,
+            scope_guard=_get_scope_guard(),
+            operator_consented=operator_consented,
         )
-
+        _active_engines[scan_id] = engine
         active_scans[scan_id]["status"] = "running"
 
         if interval > 0:
-            while active_scans.get(scan_id, {}).get("status") == "running":
+            while (
+                active_scans.get(scan_id, {}).get("status") == "running"
+                and not engine.is_cancelled()
+            ):
                 engine.run()
                 time.sleep(interval * 60)
         else:
             engine.run()
 
-        active_scans[scan_id]["status"] = "completed"
+        if engine.is_cancelled():
+            active_scans[scan_id]["status"] = "stopped"
+        else:
+            active_scans[scan_id]["status"] = "completed"
         active_scans[scan_id]["end_time"] = time.time()
 
     except Exception as exc:
         # Do not propagate internal detail in the status dict — log it instead.
         app.logger.error("Scan %s failed: %s", scan_id, exc, exc_info=True)
         active_scans[scan_id] = {"status": "failed", "error": "Scan failed — see server logs."}
+    finally:
+        _active_engines.pop(scan_id, None)
 
 
 # ---------------------------------------------------------------------------
@@ -281,7 +293,17 @@ def start_scan():
 
     thread = threading.Thread(
         target=_run_scan_async,
-        args=(scan_id, target, mode, mission, depth, interval, output_format, stealth),
+        args=(
+            scan_id,
+            target,
+            mode,
+            mission,
+            depth,
+            interval,
+            output_format,
+            stealth,
+            i_have_authorization,
+        ),
         daemon=True,
     )
     thread.start()
@@ -327,6 +349,9 @@ def stop_scan(scan_id: str):
     if scan.get("status") != "running":
         return jsonify({"error": "Scan is not currently running."}), 400
     active_scans[scan_id]["status"] = "stopped"
+    engine = _active_engines.get(scan_id)
+    if engine is not None:
+        engine.cancel()
     return jsonify({"status": "stopped", "scan_id": scan_id})
 
 

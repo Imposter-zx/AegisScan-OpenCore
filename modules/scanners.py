@@ -12,15 +12,34 @@ Phase 0 honesty policy
 """
 
 import os
-from core.base import BaseScanner
+import warnings
+from typing import List, Optional
+
+from core.models import Finding
+from core.module_base import ModuleMetadata, ScanModule
 
 
-class NmapModule(BaseScanner):
+class NmapModule(ScanModule):
     """Wrapper for the nmap system binary."""
+
+    metadata = ModuleMetadata(
+        name="nmap",
+        version="4.0.0",
+        category="recon",
+        description="Nmap service-version discovery wrapper.",
+        requires_tools=["nmap"],
+        timeout_seconds=60,
+    )
 
     def __init__(self, target: str, stealth: bool = False) -> None:
         super().__init__(target)
         self.stealth = stealth
+
+    def run(self, target: Optional[str] = None) -> List[Finding]:
+        if target:
+            self.target = target
+        self.scan_services()
+        return []
 
     def scan_services(self) -> str:
         """
@@ -39,11 +58,27 @@ class NmapModule(BaseScanner):
         return self.execute_hardened(cmd, tool_name="nmap")
 
 
-class TrafficScanner(BaseScanner):
+class TrafficScanner(ScanModule):
     """Passive traffic analysis via tshark (requires root + local network)."""
+
+    metadata = ModuleMetadata(
+        name="tshark",
+        version="4.0.0",
+        category="traffic",
+        description="Passive traffic capture via tshark.",
+        requires_tools=["tshark"],
+        requires_root=True,
+        timeout_seconds=30,
+    )
 
     def __init__(self, target: str) -> None:
         super().__init__(target)
+
+    def run(self, target: Optional[str] = None) -> List[Finding]:
+        if target:
+            self.target = target
+        self.capture_analysis()
+        return []
 
     def capture_analysis(self, duration: int = 15) -> str:
         """
@@ -71,17 +106,33 @@ class TrafficScanner(BaseScanner):
         return self.execute_hardened(cmd, tool_name="tshark")
 
 
-class ReconModule(BaseScanner):
+class ReconModule(ScanModule):
     """
     Technology-stack reconnaissance module.
 
-    Phase 0: Runs nmap if available; CDN detection is placeholder only.
+    Phase 0/1: Runs nmap if available; CDN detection is placeholder only.
     Phase 3 will add real HTTP header fingerprinting.
     """
+
+    metadata = ModuleMetadata(
+        name="recon",
+        version="4.0.0",
+        category="recon",
+        description="Technology-stack reconnaissance module.",
+        requires_tools=[],
+        timeout_seconds=60,
+    )
 
     def __init__(self, target: str, stealth: bool = False) -> None:
         super().__init__(target)
         self.nmap = NmapModule(target, stealth=stealth)
+
+    def run(self, target: Optional[str] = None) -> List[Finding]:
+        if target:
+            self.target = target
+            self.nmap.target = target
+        self.detect_stack()
+        return []
 
     def detect_stack(self) -> dict:
         """
@@ -116,14 +167,38 @@ class ReconModule(BaseScanner):
         return results
 
 
-class VulnerabilityScanner(BaseScanner):
+class LegacyVulnerabilityScanner(ScanModule):
     """
-    Basic vulnerability scanner stub.
+    Deprecated placeholder vulnerability scanner.
 
-    Real Nuclei / Nikto integration is in Phase 3.
-    This class is kept for backward compatibility; prefer
-    modules.vulnerability_scanner.VulnerabilityScanner for new code.
+    Use ``modules.vulnerability_scanner.VulnerabilityScanner`` instead.
+    Kept only for backward compatibility with legacy imports.
     """
+
+    metadata = ModuleMetadata(
+        name="legacy_vulnerability_scanner",
+        version="4.0.0",
+        category="vulnerability",
+        description="Deprecated placeholder; use modules.vulnerability_scanner.VulnerabilityScanner.",
+        requires_tools=["nuclei", "nikto"],
+        timeout_seconds=60,
+    )
+
+    def __init__(self, target: str) -> None:
+        super().__init__(target)
+        warnings.warn(
+            "modules.scanners.VulnerabilityScanner is deprecated; "
+            "use modules.vulnerability_scanner.VulnerabilityScanner instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+
+    def run(self, target: Optional[str] = None) -> List[Finding]:
+        if target:
+            self.target = target
+        self.run_nuclei()
+        self.run_nikto()
+        return []
 
     def run_nuclei(self) -> list:
         """Return empty list — nuclei integration is Phase 3."""
@@ -138,3 +213,7 @@ class VulnerabilityScanner(BaseScanner):
             return []
         self._stub_warn("nikto scan (scanners.py)")
         return []
+
+
+# Backward-compatible alias (consolidated to modules.vulnerability_scanner.VulnerabilityScanner)
+VulnerabilityScanner = LegacyVulnerabilityScanner
