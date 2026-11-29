@@ -35,6 +35,7 @@ class ScanningEngine:
         self.stealth = stealth or mode == Config.MODE_STEALTH
         self.logger = logging.getLogger("AegisScan.Engine")
         self.findings = []
+        self.pressure_level = 0  # Fix TD-02: initialise before adjust_tactics is called
 
         # Strategic & Tactical Layers (v3.0/v4.0)
         self.mission = MissionEngine(mission_type=mission_type)
@@ -119,12 +120,7 @@ class ScanningEngine:
             },
         )
 
-        # Send webhook notifications if enabled
-        self._send_webhook_notifications(
-            target=self.target, findings=self.findings, mission_summary=mission_summary
-        )
-
-        # Send webhook notifications if enabled
+        # Send webhook notifications if enabled (called exactly once — Fix TD-03)
         self._send_webhook_notifications(
             target=self.target, findings=self.findings, mission_summary=mission_summary
         )

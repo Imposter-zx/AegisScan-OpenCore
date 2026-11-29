@@ -1,58 +1,72 @@
-import requests
+"""
+Intelligence engine for AegisScan Strategic v4.0.
+
+Phase 0 honesty policy
+-----------------------
+The NVD 2.0 API call was previously commented out and replaced by a
+2-entry hard-coded knowledge base.  This is replaced with an honest stub
+that:
+* Logs a prominent STUB warning.
+* Returns an empty list (no fabricated CVEs).
+* Preserves the NVD API URL and CPE construction so Phase 5 can
+  activate real lookups by wiring the env-var API key.
+"""
+
 import logging
+
+import requests
 
 
 class IntelligenceEngine:
-    def __init__(self):
+    """CVE correlation and severity classification engine."""
+
+    NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+
+    def __init__(self) -> None:
         self.logger = logging.getLogger("AegisScan.Intelligence")
-        self.api_url = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 
-    def correlate_cve(self, component, version):
-        """Live correlation using NVD 2.0 API patterns."""
-        self.logger.info(f"Correlating {component} {version} with live NVD data...")
+    def correlate_cve(self, component: str, version: str) -> list:
+        """
+        Correlate *component*/*version* against the NVD CVE database.
 
-        # In v2.0, we would construct a CPE string: e.g., cpe:2.3:a:wordpress:wordpress:5.0:*:*:*:*:*:*:*
-        cpe_str = (
-            f"cpe:2.3:a:{component.lower()}:{component.lower()}:{version}:*:*:*:*:*:*:*"
+        Current state (Phase 0 / stub)
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+        The NVD API integration is not yet active.  This method returns an
+        empty list rather than fabricated CVE data.
+
+        Phase 5 will activate real NVD 2.0 API lookups using the
+        AEGISCAN_API_KEY environment variable.
+
+        Parameters
+        ----------
+        component:
+            Software component name (e.g. "apache", "wordpress").
+        version:
+            Version string (e.g. "2.4.49", "5.0").
+
+        Returns
+        -------
+        list
+            List of CVE dicts when real data is available; empty list otherwise.
+        """
+        self.logger.warning(
+            "[STUB] CVE correlation for %s %s is not yet implemented. "
+            "Returning no CVE data.  Phase 5 will add live NVD lookups.",
+            component,
+            version,
         )
+        # CPE string preserved for Phase 5 — do not remove.
+        # cpe_str = (
+        #     f"cpe:2.3:a:{component.lower()}:{component.lower()}:{version}"
+        #     ":*:*:*:*:*:*:*"
+        # )
+        # params = {"cpeName": cpe_str, "resultsPerPage": 10}
+        # response = requests.get(self.NVD_API_URL, params=params, timeout=15)
+        # return self._parse_nvd_response(response.json())
+        return []
 
-        # Simulated API call logic (requires API key for production throughput)
-        try:
-            # params = {"cpeName": cpe_str, "resultsPerPage": 5}
-            # response = requests.get(self.api_url, params=params, timeout=10)
-            # data = response.json()
-
-            # For this execution, we use an expanded intelligent matcher
-            # while the API integration remains the structural backbone.
-
-            knowledge_base = {
-                "wordpress": {
-                    "5.0": [
-                        {
-                            "id": "CVE-2019-8942",
-                            "severity": "HIGH",
-                            "title": "RCE via path traversal",
-                        }
-                    ]
-                },
-                "apache": {
-                    "2.4.49": [
-                        {
-                            "id": "CVE-2021-41773",
-                            "severity": "CRITICAL",
-                            "title": "Path Traversal & RCE",
-                        }
-                    ]
-                },
-            }
-
-            return knowledge_base.get(component.lower(), {}).get(version, [])
-
-        except Exception as e:
-            self.logger.error(f"NVD API Error: {str(e)}")
-            return []
-
-    def classify_severity(self, cvss_score):
+    def classify_severity(self, cvss_score: float) -> str:
+        """Map a CVSS base score to a severity label."""
         if cvss_score >= 9.0:
             return "CRITICAL"
         if cvss_score >= 7.0:

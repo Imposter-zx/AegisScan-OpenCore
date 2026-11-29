@@ -4,6 +4,7 @@
 reports/
 *.log
 aegisscan.log
+audit.log
 
 # Compiled Go Binaries
 modules/fast_scan
@@ -12,10 +13,22 @@ modules/fast_scan.exe
 # Python Cache & Environment
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
 .env
 .venv
 env/
 venv/
+
+# Tool caches
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Local config overrides (never commit production secrets)
+config.local.yaml
 
 # IDE Configuration
 .vscode/

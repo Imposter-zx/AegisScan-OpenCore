@@ -12,7 +12,13 @@ http://localhost:5000
 
 ## Authentication
 
-The API currently does not implement authentication. In production environments, it is recommended to place the API behind an authentication proxy or implement API key validation.
+The API requires JWT Bearer authentication for all scan-management endpoints (`/scan`, `/scans`, `/scan/{scan_id}`, `/auth/token`, `/auth/me`). Only `/health` and `/auth/login` are public.
+
+Credentials are loaded from environment variables at startup (`AEGISCAN_ADMIN_PASSWORD`, and optionally `AEGISCAN_OPERATOR_PASSWORD`, `AEGISCAN_VIEWER_PASSWORD`). Obtain a token via `POST /auth/login` and pass `Authorization: Bearer <token>`.
+
+## Scope Enforcement
+
+All scan requests are validated by `ScopeGuard` (default-deny). Targets must fall within `scope.allowed_cidrs` in `config.yaml` (loopback `127.0.0.0/8` and `::1/128` are always permitted). External targets additionally require `"i_have_authorization": true` in the request body. Out-of-scope requests are rejected with HTTP `403`.
 
 ## Endpoints
 

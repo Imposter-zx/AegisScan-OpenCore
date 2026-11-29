@@ -1,0 +1,35 @@
+# AegisScan .dockerignore
+# Keeps the Docker build context lean and prevents leaking sensitive files.
+
+.git
+.gitignore
+.github
+
+# Python caches
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.ruff_cache
+.pytest_cache
+*.egg-info
+dist
+build
+
+# Local config and secrets
+.env
+.env.local
+config.local.yaml
+
+# Development and test artifacts
+tests/
+*.log
+reports/*.json
+reports/*.txt
+reports/*.cef
+
+# IDE and OS
+.vscode
+.idea
+*.DS_Store
+Thumbs.db

@@ -1,43 +1,60 @@
 """
-REST API Wrapper for AegisScan Strategic v4.0
-Provides programmatic access to the AegisScan engine for integration with other tools.
-Includes JWT-based authentication for secure access.
+REST API for AegisScan Strategic v4.0.
+
+Security hardening applied in Phase 0
+--------------------------------------
+* All scan-management routes now require authentication.
+* Debug mode is driven by AEGISCAN_API_DEBUG env var (default: off).
+* Flask binds to 127.0.0.1 by default; override with AEGISCAN_API_HOST.
+* Scan IDs use secrets.token_hex — not MD5 of predictable inputs.
+* JWT secret is read from Config.get_api_secret() — single source of truth.
+* Scope enforcement runs before every scan is accepted.
+* Users are loaded from environment variables via initialize_users().
 """
 
+import logging
+import os
+import secrets
+import sys
 import threading
 import time
-from typing import Dict, Any, Optional
-from flask import Flask, request, jsonify
+from typing import Any, Dict
+
+from flask import Flask, jsonify, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-import logging
-import sys
-import os
 
-# Add project root to path
+# Add project root to path so this module can be run directly.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from main import main as run_aegisscan
-from core.engine import ScanningEngine
 from core.config import Config
 from core.mission import MissionTypes
+from core.scope import ScopeGuard, ScopeViolation
 from api.auth import (
-    require_auth,
-    optional_auth,
-    MOCK_USERS,
-    verify_token,
-    verify_password,
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    SECRET_KEY,
     create_access_token,
     get_current_user,
-    ACCESS_TOKEN_EXPIRE_MINUTES,
+    get_users,
+    initialize_users,
+    optional_auth,
+    require_auth,
+    verify_password,
+    verify_token,
 )
+
+# ---------------------------------------------------------------------------
+# Application setup
+# ---------------------------------------------------------------------------
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-app.config["SECRET_KEY"] = os.environ.get(
-    "AEGISCAN_API_SECRET", "dev-secret-key-change-in-production"
-)
 
+# Flask session-cookie secret — distinct from the JWT signing key.
+app.config["SECRET_KEY"] = SECRET_KEY
+
+# Rate limiting — in-memory for single-node deployments.
+# For multi-process / multi-node: switch storage_uri to "redis://..."
 limiter = Limiter(
     app=app,
     key_func=get_remote_address,
@@ -45,67 +62,125 @@ limiter = Limiter(
     storage_uri="memory://",
 )
 
-# Store active scans
+# ---------------------------------------------------------------------------
+# Shared state
+# ---------------------------------------------------------------------------
+
+# Keyed by scan_id (secrets.token_hex(8)).
 active_scans: Dict[str, Any] = {}
-scan_results: Dict[str, Any] = {}
+
+# ScopeGuard singleton — initialised lazily on first scan request.
+_scope_guard: ScopeGuard = None  # type: ignore[assignment]
 
 
+def _get_scope_guard() -> ScopeGuard:
+    """Return (or lazily initialise) the ScopeGuard from config.yaml."""
+    global _scope_guard
+    if _scope_guard is None:
+        Config.load_yaml()
+        _scope_guard = ScopeGuard.from_config(Config._yaml_config)
+    return _scope_guard
+
+
+# ---------------------------------------------------------------------------
+# Background scan runner
+# ---------------------------------------------------------------------------
+
+
+def _run_scan_async(
+    scan_id: str,
+    target: str,
+    mode: str,
+    mission: str,
+    depth: int,
+    interval: int,
+    output_format: str,
+    stealth: bool,
+) -> None:
+    """Execute a scan in a background thread."""
+    # Import here to avoid circular imports at module load time.
+    from core.engine import ScanningEngine
+
+    try:
+        engine = ScanningEngine(
+            target=target,
+            depth=depth,
+            output_format=output_format,
+            mode=mode,
+            mission_type=getattr(MissionTypes, mission.upper(), MissionTypes.RECON),
+            stealth=stealth,
+        )
+
+        active_scans[scan_id]["status"] = "running"
+
+        if interval > 0:
+            while active_scans.get(scan_id, {}).get("status") == "running":
+                engine.run()
+                time.sleep(interval * 60)
+        else:
+            engine.run()
+
+        active_scans[scan_id]["status"] = "completed"
+        active_scans[scan_id]["end_time"] = time.time()
+
+    except Exception as exc:
+        # Do not propagate internal detail in the status dict — log it instead.
+        app.logger.error("Scan %s failed: %s", scan_id, exc, exc_info=True)
+        active_scans[scan_id] = {"status": "failed", "error": "Scan failed — see server logs."}
+
+
+# ---------------------------------------------------------------------------
 # Authentication endpoints
+# ---------------------------------------------------------------------------
+
+
 @app.route("/auth/login", methods=["POST"])
 @limiter.limit("10 per minute")
 def login():
-    """Authenticate user and return JWT token"""
-    data = request.get_json()
+    """Authenticate and return a JWT access token."""
+    data = request.get_json(silent=True) or {}
 
-    if not data or not data.get("username") or not data.get("password"):
-        return jsonify({"error": "Username and password required"}), 400
+    username = data.get("username", "").strip()
+    password = data.get("password", "")
 
-    username = data["username"]
-    password = data["password"]
+    if not username or not password:
+        return jsonify({"error": "username and password are required."}), 400
 
-    # Validate credentials
-    if username in MOCK_USERS:
-        user = MOCK_USERS[username]
-        if verify_password(password, user["hashed_password"]):
-            # Create access token
-            access_token = create_access_token(
-                data={"sub": username, "role": user["role"]}
-            )
-            return jsonify(
+    try:
+        users = get_users()
+    except RuntimeError:
+        return (
+            jsonify(
                 {
-                    "access_token": access_token,
-                    "token_type": "bearer",
-                    "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-                    "user": {"username": user["username"], "role": user["role"]},
+                    "error": "Authentication system not ready.",
+                    "detail": "AEGISCAN_ADMIN_PASSWORD is not configured.",
                 }
-            )
+            ),
+            503,
+        )
 
-    return jsonify({"error": "Invalid credentials"}), 401
+    user = users.get(username)
+    if user is None or not verify_password(password, user["hashed_password"]):
+        # Same response for unknown user and wrong password — prevents enumeration.
+        return jsonify({"error": "Invalid credentials."}), 401
+
+    token = create_access_token({"sub": username, "role": user["role"]})
+    return jsonify(
+        {
+            "access_token": token,
+            "token_type": "bearer",
+            "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            "user": {"username": user["username"], "role": user["role"]},
+        }
+    )
 
 
 @app.route("/auth/token", methods=["POST"])
+@require_auth
 def refresh_token():
-    """Refresh an existing token"""
-    auth_header = request.headers.get("Authorization")
-    if not auth_header:
-        return jsonify({"error": "Authorization header required"}), 401
-
-    try:
-        token_type, token = auth_header.split(" ")
-        if token_type.lower() != "bearer":
-            return jsonify({"error": "Invalid authorization type"}), 401
-    except ValueError:
-        return jsonify({"error": "Invalid authorization header"}), 401
-
-    payload = verify_token(token)
-    if not payload:
-        return jsonify({"error": "Invalid or expired token"}), 401
-
-    # Create new token
-    new_token = create_access_token(
-        data={"sub": payload["sub"], "role": payload.get("role", "user")}
-    )
-
+    """Refresh an existing JWT token."""
+    user = get_current_user()
+    new_token = create_access_token({"sub": user["username"], "role": user["role"]})
     return jsonify(
         {
             "access_token": new_token,
@@ -118,11 +193,8 @@ def refresh_token():
 @app.route("/auth/me", methods=["GET"])
 @require_auth
 def get_current_user_info():
-    """Get current user information"""
+    """Return information about the authenticated user."""
     user = get_current_user()
-    if not user:
-        return jsonify({"error": "User not found"}), 404
-
     return jsonify(
         {
             "username": user["username"],
@@ -132,88 +204,86 @@ def get_current_user_info():
     )
 
 
-def run_scan_async(
-    scan_id: str,
-    target: str,
-    mode: str,
-    mission: str,
-    depth: int,
-    interval: int,
-    output_format: str,
-    stealth: bool,
-):
-    """Run a scan in a separate thread"""
-    try:
-        engine = ScanningEngine(
-            target=target,
-            depth=depth,
-            output_format=output_format,
-            mode=mode,
-            mission_type=getattr(MissionTypes, mission.upper()),
-            stealth=stealth,
-        )
-
-        active_scans[scan_id] = {"status": "running", "start_time": time.time()}
-
-        if interval > 0:
-            # Continuous mode
-            while active_scans.get(scan_id, {}).get("status") == "running":
-                engine.run()
-                time.sleep(interval * 60)
-        else:
-            # Single run
-            engine.run()
-
-        active_scans[scan_id]["status"] = "completed"
-        active_scans[scan_id]["end_time"] = time.time()
-
-    except Exception as e:
-        active_scans[scan_id] = {"status": "failed", "error": str(e)}
-        app.logger.error(f"Scan {scan_id} failed: {str(e)}")
+# ---------------------------------------------------------------------------
+# Health check (public — no auth required)
+# ---------------------------------------------------------------------------
 
 
 @app.route("/health", methods=["GET"])
 def health_check():
-    """Health check endpoint"""
+    """Public health-check endpoint."""
     return jsonify({"status": "healthy", "service": "aegisscan-api"})
+
+
+# ---------------------------------------------------------------------------
+# Scan management endpoints — ALL require authentication
+# ---------------------------------------------------------------------------
 
 
 @app.route("/scan", methods=["POST"])
 @limiter.limit("30 per minute")
 @require_auth("scan:write")
 def start_scan():
-    """Start a new scan"""
-    data = request.get_json()
+    """Start a new scan.  Requires scan:write permission."""
+    data = request.get_json(silent=True) or {}
 
-    # Validate required parameters
-    if not data or "target" not in data:
-        return jsonify({"error": "Target is required"}), 400
+    target = data.get("target", "").strip()
+    if not target:
+        return jsonify({"error": "target is required."}), 400
 
-    target = data["target"]
     mode = data.get("mode", Config.MODE_AUDIT)
     mission = data.get("mission", "RECON")
     depth = data.get("depth", 1)
     interval = data.get("interval", 0)
     output_format = data.get("output_format", "json")
     stealth = data.get("stealth", False)
+    i_have_authorization = data.get("i_have_authorization", False)
 
-    # Validate mode
+    # Validate operational mode.
     try:
         Config.validate_mode(mode)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
-    # Generate scan ID
-    import hashlib
+    # Validate mission type.
+    valid_missions = {MissionTypes.RECON, MissionTypes.VALIDATION, MissionTypes.EMULATION}
+    if mission.upper() not in valid_missions:
+        return (
+            jsonify(
+                {"error": f"Invalid mission. Choose from: {sorted(valid_missions)}"}
+            ),
+            400,
+        )
 
-    scan_id = hashlib.md5(f"{target}{time.time()}".encode()).hexdigest()[:8]
+    # Scope enforcement — target must be within configured authorized ranges.
+    try:
+        _get_scope_guard().authorize(target, operator_consented=i_have_authorization)
+    except ScopeViolation as exc:
+        return (
+            jsonify(
+                {
+                    "error": "Scope violation — target is not within authorized scope.",
+                    "detail": str(exc),
+                }
+            ),
+            403,
+        )
 
-    # Start scan in background thread
+    scan_id = secrets.token_hex(8)
+    active_scans[scan_id] = {
+        "scan_id": scan_id,
+        "status": "starting",
+        "target": target,
+        "mode": mode,
+        "mission": mission,
+        "start_time": time.time(),
+    }
+
     thread = threading.Thread(
-        target=run_scan_async,
+        target=_run_scan_async,
         args=(scan_id, target, mode, mission, depth, interval, output_format, stealth),
+        daemon=True,
     )
-    thread.daemon = True
     thread.start()
 
     return (
@@ -231,32 +301,49 @@ def start_scan():
 
 
 @app.route("/scan/<scan_id>", methods=["GET"])
+@require_auth("scan:read")
 def get_scan_status(scan_id: str):
-    """Get status of a scan"""
-    if scan_id not in active_scans:
-        return jsonify({"error": "Scan not found"}), 404
-
-    return jsonify(active_scans[scan_id])
+    """Get the status of a specific scan.  Requires scan:read permission."""
+    scan = active_scans.get(scan_id)
+    if scan is None:
+        return jsonify({"error": "Scan not found."}), 404
+    return jsonify(scan)
 
 
 @app.route("/scans", methods=["GET"])
+@require_auth("scan:read")
 def list_scans():
-    """List all scans"""
+    """List all scans.  Requires scan:read permission."""
     return jsonify({"scans": active_scans})
 
 
 @app.route("/scan/<scan_id>", methods=["DELETE"])
+@require_auth("scan:write")
 def stop_scan(scan_id: str):
-    """Stop a running scan"""
-    if scan_id not in active_scans:
-        return jsonify({"error": "Scan not found"}), 404
+    """Stop a running scan.  Requires scan:write permission."""
+    scan = active_scans.get(scan_id)
+    if scan is None:
+        return jsonify({"error": "Scan not found."}), 404
+    if scan.get("status") != "running":
+        return jsonify({"error": "Scan is not currently running."}), 400
+    active_scans[scan_id]["status"] = "stopped"
+    return jsonify({"status": "stopped", "scan_id": scan_id})
 
-    if active_scans[scan_id]["status"] == "running":
-        active_scans[scan_id]["status"] = "stopped"
-        return jsonify({"status": "stopped", "scan_id": scan_id})
-    else:
-        return jsonify({"error": "Scan is not running"}), 400
 
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    # Load configuration before starting.
+    Config.load_yaml()
+    Config.validate_startup_config()
+
+    # Fail fast if credentials are not configured — do not start without auth.
+    initialize_users()
+
+    app.run(
+        host=os.environ.get("AEGISCAN_API_HOST", "127.0.0.1"),
+        port=int(os.environ.get("AEGISCAN_API_PORT", "5000")),
+        debug=Config.is_debug(),  # defaults to False — never True in production
+    )

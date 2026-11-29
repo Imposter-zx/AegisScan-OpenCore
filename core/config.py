@@ -84,7 +84,40 @@ class Config:
     @classmethod
     def get_api_secret(cls) -> str:
         """Retrieves API secret key for JWT signing."""
-        return cls.get_env("AEGISCAN_API_SECRET", "dev-secret-change-in-production")
+        secret = cls.get_env("AEGISCAN_API_SECRET", "")
+        if not secret:
+            logging.getLogger("AegisScan.Config").warning(
+                "AEGISCAN_API_SECRET is not set. "
+                "Using insecure default — set a strong secret in .env before deployment."
+            )
+            return "dev-secret-change-in-production"
+        return secret
+
+    @classmethod
+    def validate_startup_config(cls) -> None:
+        """
+        Validate critical configuration at application startup.
+        Logs warnings for insecure defaults; raises RuntimeError for missing
+        required values that would cause silent misbehaviour.
+        """
+        log = logging.getLogger("AegisScan.Config")
+
+        # Warn on default JWT secret
+        if not cls.get_env("AEGISCAN_API_SECRET", ""):
+            log.warning(
+                "[CONFIG] AEGISCAN_API_SECRET is not set. "
+                "JWT tokens are signed with an insecure default key."
+            )
+
+        # Require admin password when the API will be used
+        if not cls.get_env("AEGISCAN_ADMIN_PASSWORD", ""):
+            log.warning(
+                "[CONFIG] AEGISCAN_ADMIN_PASSWORD is not set. "
+                "The API authentication system cannot be initialised. "
+                "Set AEGISCAN_ADMIN_PASSWORD in .env before starting the API server."
+            )
+
+        log.info("[CONFIG] Startup configuration validated.")
 
     @classmethod
     def is_debug(cls) -> bool:
@@ -102,8 +135,29 @@ class Config:
         return True
 
     @staticmethod
-    def verify_tool_integrity(tool_path, expected_hash):
-        """Verifies binary integrity before execution."""
+    def verify_tool_integrity(tool_path: str, expected_hash: str) -> bool:
+        """
+        Verifies binary integrity by comparing its SHA-256 digest against
+        the expected value.  Returns False if the file is missing or the
+        digest does not match — never silently passes a tampered binary.
+        """
         if not os.path.exists(tool_path):
             return False
-        return True
+        try:
+            sha256 = hashlib.sha256()
+            with open(tool_path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(65536), b""):
+                    sha256.update(chunk)
+            actual = sha256.hexdigest()
+            if actual != expected_hash:
+                logging.getLogger("AegisScan.Config").error(
+                    f"[INTEGRITY] Hash mismatch for {tool_path}: "
+                    f"expected={expected_hash} actual={actual}"
+                )
+                return False
+            return True
+        except OSError as exc:
+            logging.getLogger("AegisScan.Config").error(
+                f"[INTEGRITY] Could not read {tool_path}: {exc}"
+            )
+            return False

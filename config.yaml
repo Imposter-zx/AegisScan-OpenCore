@@ -1,6 +1,24 @@
 # AegisScan Strategic v4.0 Configuration File
 # Copy this file to config.local.yaml for local overrides
 
+# ---------------------------------------------------------------------------
+# Scope Authorization (Phase 0 — strictly enforced)
+# ---------------------------------------------------------------------------
+# Default deny: targets must be listed here to be scannable.
+# Loopback (127.0.0.0/8, ::1/128) is always allowed for local lab use.
+# Add your internal assessment network CIDR ranges below.
+#
+# Example:
+#   allowed_cidrs:
+#     - "192.168.1.0/24"   # home lab
+#     - "10.0.0.0/8"       # internal network
+#
+# When require_explicit_authorization is true (default), external targets
+# also need --i-have-authorization (CLI) or "i_have_authorization": true (API).
+scope:
+  allowed_cidrs: []
+  require_explicit_authorization: true
+
 # General Settings
 general:
   log_level: INFO

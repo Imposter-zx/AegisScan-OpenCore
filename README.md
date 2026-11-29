@@ -61,8 +61,8 @@ This repository follows a **Responsible Open-Core** research model (see [STRATEG
 
 ### Prerequisites
 
-- Python 3.9+
-- Nmap / Tshark (optional, for specific passive reconnaissance modules)
+- **Python 3.9+** (enforced at startup)
+- Nmap / Tshark (optional, for service/passive reconnaissance modules; degrades gracefully when absent)
 - Go (optional, for compiling example scanners)
 - For API usage: install additional dependencies (`pip install -e .[api]`)
 
@@ -72,65 +72,69 @@ This repository follows a **Responsible Open-Core** research model (see [STRATEG
 git clone https://github.com/Imposter-zx/AegisScan-OpenCore
 cd AegisScan-OpenCore
 pip install -r requirements.txt
+cp .env.example .env  # Configure AEGISCAN_API_SECRET and AEGISCAN_ADMIN_PASSWORD
 ```
+
+### Scope & Authorization (Default-Deny)
+
+AegisScan enforces strict runtime scope boundaries via `ScopeGuard`:
+- **Loopback (`127.0.0.0/8`, `::1/128`)** is allowed for local lab testing.
+- **All other targets** are blocked by default unless their CIDR range is listed in `scope.allowed_cidrs` inside `config.yaml`.
+- **External targets** additionally require `--i-have-authorization` (CLI) or `"i_have_authorization": true` (API).
 
 ### Usage
 
-**Standard Audit Mode (Safe)**
-Runs a mission simulation to identify exposure without aggressive probing.
+**Standard Audit Mode (Local Lab)**
+Runs a mission simulation against an authorized local target:
 
 ```bash
-python main.py target.com --mode audit --mission recon
+python main.py 127.0.0.1 --mode audit --mission RECON
+```
+
+**Authorized Internal/External Target**
+```bash
+python main.py 192.168.1.10 --mode audit --mission RECON --i-have-authorization
 ```
 
 **Continuous Observation (Detection Training)**
-Runs periodic, low-volume activity to test continuous monitoring alertness.
+Runs periodic, low-volume activity to test continuous monitoring alertness:
 
 ```bash
-python main.py target.com --interval 60 --mode observation
+python main.py 127.0.0.1 --interval 60 --mode observation
 ```
 
 **API Server Mode**
-Start the RESTful API server for programmatic access and integration.
+Set `AEGISCAN_ADMIN_PASSWORD` and `AEGISCAN_API_SECRET` in `.env`, then start the RESTful API server:
 
 ```bash
 python api/server.py
 ```
-The API will be available at http://localhost:5000
+The API binds to `http://127.0.0.1:5000` by default (configurable via `AEGISCAN_API_HOST` / `AEGISCAN_API_PORT`).
 
-### Advanced Features
+### Features & Current Status
 
-#### Advanced Vulnerability Scanning
-AegisScan now includes an advanced vulnerability scanner with support for:
-- Nuclei template-based scanning
-- Nikto web server scanning
-- Custom vulnerability checks
-- Comprehensive reporting with severity levels
+#### Vulnerability & Reconnaissance Modules
+- `NmapModule` (`modules/scanners.py`) respects stealth timing (`-T1` vs `-T4`) and degrades gracefully when `nmap` is not installed.
+- `VulnerabilityScanner` (`modules/vulnerability_scanner.py`) and `IntelligenceEngine` (`core/intelligence.py`) check tool availability and never fabricate findings or CVEs when backing integrations (`nuclei`, `nikto`, live NVD) are unavailable or stubbed.
 
 #### Multiple Reporting Formats
-Reports can be generated in various formats:
-- JSON (default)
-- Text (human-readable)
-- STIX 2.1 (for threat intelligence sharing)
-- CEF (Common Event Format for SIEM integration)
+Reports can be generated in:
+- `text` (default, human-readable)
+- `json`
+- `both` (`text` + `json`)
+- `stix` (STIX 2.1 bundle)
+- `cef` (Common Event Format)
 
-Specify format with `--output` flag:
+Specify format with `--output`:
 ```bash
-python main.py target.com --mode audit --mission recon --output stix
+python main.py 127.0.0.1 --mode audit --mission RECON --output stix
 ```
 
-#### Webhook Integrations
-Configure webhook notifications in `config.yaml` to automatically send results to:
-- SIEM platforms (Splunk, Elasticsearch)
-- SOAR platforms
-- Custom webhook endpoints
-- Email notifications
-
 #### Secure REST API
-The API includes JWT-based authentication:
-- Obtain token: `POST /auth/login` with username/password
+All scan-management endpoints (`/scan`, `/scans`, `/scan/<id>`, `/auth/token`, `/auth/me`) require JWT Bearer authentication:
+- Obtain token: `POST /auth/login` with environment-configured credentials
 - Access protected endpoints: Include `Authorization: Bearer <token>` header
-- Role-based access control (admin/operator/viewer)
+- Role-based access control (`admin` / `operator` / `viewer`) and runtime `ScopeGuard` enforcement on `/scan`
 
 ---
 

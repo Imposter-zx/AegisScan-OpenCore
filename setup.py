@@ -47,6 +47,8 @@ setup(
         ],
         "dev": [
             "pytest>=6.2.4",
+            "pytest-cov>=3.0.0",
+            "pytest-mock>=3.6.0",
             "black>=21.9b0",
             "flake8>=3.9.2",
         ],

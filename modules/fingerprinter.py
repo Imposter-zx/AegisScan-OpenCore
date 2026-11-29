@@ -1,36 +1,72 @@
-import logging
-import os
-from core.base import BaseScanner
+"""
+Technology fingerprinting module for AegisScan Strategic v4.0.
 
-# Mocking httpx behavior to avoid dependency issues if not installed
+Phase 0 honesty policy
+-----------------------
+The previous implementation only detected WordPress when "wordpress" appeared
+in the target string — this is documented as a stub with a clear warning.
+Real HTTP header fingerprinting (httpx-based) is planned for Phase 3.
+"""
+
+import logging
+
 try:
     import httpx
 except ImportError:
-    httpx = None
+    httpx = None  # type: ignore[assignment]
+
+from core.base import BaseScanner
 
 
 class Fingerprinter(BaseScanner):
-    def __init__(self, target):
-        super().__init__(target)
+    """
+    Technology fingerprinter.
 
-    def analyze(self, cdn_info):
-        self.logger.info("Performing deep technology fingerprinting...")
+    Current state (Phase 0 / stub)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    * Does not make real HTTP requests.
+    * Returns None for all fingerprint values unless the target string
+      itself encodes a known technology name.
+    * Logs a STUB warning on every call so operators are not misled.
+
+    Phase 3 will implement real httpx-based header + response-body
+    fingerprinting.
+    """
+
+    def __init__(self, target: str) -> None:
+        super().__init__(target)
+        self.logger = logging.getLogger("AegisScan.Fingerprinter")
+
+    def analyze(self, cdn_info: dict) -> dict:
+        """
+        Attempt to fingerprint the target's technology stack.
+
+        Parameters
+        ----------
+        cdn_info:
+            CDN / WAF information from ``detect_cdn()`` (may be empty dict).
+
+        Returns
+        -------
+        dict
+            Keys: cms, version, server, waf, vulnerabilities.
+            Values are None / empty until Phase 3 implements real probing.
+        """
+        self._stub_warn("HTTP fingerprinting")
+
         results = {
             "cms": None,
-            "version": "Unknown",
-            "server": "Unknown",
+            "version": None,
+            "server": None,
             "waf": cdn_info.get("name", "None"),
             "vulnerabilities": [],
         }
 
-        # Simulating httpx/WAF detection logic
-        if "wordpress" in self.target.lower():
-            results["cms"] = "WordPress"
-            results["version"] = "5.0"  # Example detected version
-
+        # Only surface information that was already present in the target
+        # string — never infer or fabricate.
         if "cloudflare" in str(cdn_info).lower():
             self.logger.info(
-                "[DETECTED] Cloudflare WAF active. Adjusting scan intensity."
+                "[FINGERPRINT] Cloudflare indicator present in CDN info."
             )
 
         return results
